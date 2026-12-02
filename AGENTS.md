@@ -57,7 +57,7 @@ Preserve CPU fallback behavior.
 - `--noise-reduce [stationary|non-stationary]` selects the reduction mode; without a value it uses non-stationary reduction, and omission disables reduction. `transcribe_file()` and `transcript_lines()` accept the same strings via `noise_reduce`, retaining `True` for non-stationary and `False` for disabled.
 - Default transcript directory: `~/EchoBeak-Transcription`. The CLI accepts `-o DIR` / `--output-dir DIR` for Markdown output; retained WAVs still use the default directory.
 - `create_name_trans_path(name=None, *, output_dir=None)` creates the directory, expands `~`, and preserves default dated names and collision handling.
-- Keep model initialization and CPU fallback in `src/models/model.py`, and GPU detection and cleanup in `src/models/runtime.py`.
+- Keep model initialization, unloading, and CPU fallback in `src/models/model.py`, and GPU detection in `src/models/runtime.py`.
 
 ### File Safety
 

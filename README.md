@@ -36,11 +36,21 @@ By default, each processed temporary WAV is deleted with `Path.unlink()`, and re
 uv sync
 ```
 
-For a CUDA run, expose the cuBLAS and cuDNN libraries shipped in the virtual environment:
+For CUDA on Linux, install the `gpu` dependency group and export the cuBLAS and
+cuDNN library paths from the repository root. Run the export in the same shell
+before `uv run` so the Linux loader can find the libraries in `.venv`.
 
 ```bash
+uv sync --group gpu
 export LD_LIBRARY_PATH="$PWD/.venv/lib/python3.13/site-packages/nvidia/cublas/lib:$PWD/.venv/lib/python3.13/site-packages/nvidia/cudnn/lib:$LD_LIBRARY_PATH"
 ```
+
+When a CUDA device is detected, `load_whisper_model()` tries to load
+`libcublas.so.12`. If you skip the export and the Linux loader cannot find the
+library, `load_whisper_model()` logs a warning and loads the `small` model with
+`device="cpu"` and `compute_type="int8"`.
+
+See [A J Greengrove's write-up on the Linux CUDA loading failure](https://ajgreengrove.com/posts/faster_whisper_cut_oci_container_buildtime_nonbreaking/).
 
 ## Usage
 
@@ -134,7 +144,7 @@ EchoBeak/
 │   ├── models/
 │   │   ├── __init__.py
 │   │   ├── model.py            # Model lifetime, model selection, GPU loading fallback
-│   │   └── runtime.py          # CUDA detection and memory cleanup
+│   │   └── runtime.py          # CUDA device detection
 │   ├── processor/
 │   │   ├── chunks.py           # Audio chunks and cumulative timestamp offsets
 │   │   ├── cleaner.py          # Stationary and non-stationary noise reduction
@@ -163,10 +173,12 @@ EchoBeak/
 
 `load_whisper_model()` in `src/models/model.py` chooses the model at runtime:
 
-- When CTranslate2 reports a CUDA device, it loads `medium` on `cuda` with `float16`.
+- When CTranslate2 reports a CUDA device, it tries to load `medium` on `cuda` with
+  `int8_float16` if supported, or with `float16` otherwise.
 - When that load fails, when no CUDA device is present, or when the device check itself fails, it loads `small` on `cpu` with `int8`.
 
-An error while transcribing stops the run. The CPU model is the fallback for loading, and the GPU model is unloaded with a CUDA cache clear when it was loaded on `cuda`.
+An error while transcribing stops the run. CTranslate2 unloads the model when the
+run finishes or exits on an error.
 
 ## Tests
 
@@ -184,11 +196,10 @@ The automated suite mocks model loading and does not require a GPU or downloaded
 | Package | Purpose |
 |---|---|
 | `faster-whisper` | CTranslate2-based Whisper inference |
-| `ctranslate2` | CUDA device detection |
+| `ctranslate2` | CUDA device detection and model unloading |
 | `noisereduce` | Stationary and non-stationary noise reduction |
 | `soundfile` | WAV read/write for noise reduction |
 | `python-magic` | MIME type detection |
 | `pytest` | Automated tests |
-| `torch` | CUDA memory cleanup after a GPU model unloads |
-| `nvidia-cublas-cu12` | Bundled cuBLAS for CUDA runs |
-| `nvidia-cudnn-cu12` | Bundled cuDNN for CUDA runs |
+| `nvidia-cublas-cu12` | cuBLAS from the optional `gpu` group |
+| `nvidia-cudnn-cu12` | cuDNN from the optional `gpu` group |
