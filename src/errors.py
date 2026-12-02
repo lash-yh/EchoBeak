@@ -1,4 +1,4 @@
-"""Errors reported by the audio processing stages."""
+"""Errors reported by configuration and audio processing."""
 
 
 class AudioConversionError(Exception):
@@ -14,4 +14,16 @@ class TranscriptionError(Exception):
 
 
 class UnsupportedLanguageError(TranscriptionError):
+    pass
+
+
+class InvalidConfigurationError(ValueError):
+    pass
+
+
+class ProfileAlreadyExistsError(ValueError):
+    pass
+
+
+class ProfileNotFoundError(LookupError):
     pass
