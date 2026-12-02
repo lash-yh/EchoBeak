@@ -3,7 +3,6 @@
 import logging
 
 import ctranslate2 as ct2
-import torch
 
 
 def is_cuda_available() -> bool:
@@ -15,13 +14,13 @@ def is_cuda_available() -> bool:
         return False
 
 
-def cleanup_cuda_memory() -> None:
-    """Attempt to release CUDA caches without interrupting pipeline cleanup."""
-    if not torch.cuda.is_available():
-        return
-    try:
-        torch.cuda.empty_cache()
-        torch.cuda.ipc_collect()
-        logging.info("CUDA memory cleanup")
-    except RuntimeError as error:
-        logging.error("Failed to clean CUDA memory: %s", error)
+#def cleanup_cuda_memory() -> None:
+#    """Attempt to release CUDA caches without interrupting pipeline cleanup."""
+#    if not torch.cuda.is_available():
+#        return
+#    try:
+#        torch.cuda.empty_cache()
+#        torch.cuda.ipc_collect()
+#        logging.info("CUDA memory cleanup")
+#    except RuntimeError as error:
+#        logging.error("Failed to clean CUDA memory: %s", error)
