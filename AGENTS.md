@@ -17,6 +17,7 @@ Work from the repository root containing `pyproject.toml` and `uv.lock`.
 - `src/processor/chunks.py`: Audio chunks and cumulative timestamp offsets.
 - `src/processor/cleaner.py`: Non-stationary (`reduce_noise`) and stationary (`reduce_noise_stationary`) noise reduction using `soundfile` and `noisereduce`.
 - `src/processor/transcriber.py`: Chunk transcription and processed audio cleanup.
+- `src/configuration/`: Python API for named profiles, profile validation, and atomic TOML storage.
 - `src/models/model.py` and `runtime.py`: Model lifetime, GPU detection, and CPU fallback.
 - `tests/`: Pytest coverage with mocked model loading.
 
@@ -57,6 +58,8 @@ Preserve CPU fallback behavior.
 - `--noise-reduce [stationary|non-stationary]` selects the reduction mode; without a value it uses non-stationary reduction, and omission disables reduction. `transcribe_file()` and `transcript_lines()` accept the same strings via `noise_reduce`, retaining `True` for non-stationary and `False` for disabled.
 - Default transcript directory: `~/EchoBeak-Transcription`. The CLI accepts `-o DIR` / `--output-dir DIR` for Markdown output; retained WAVs still use the default directory.
 - `create_name_trans_path(name=None, *, output_dir=None)` creates the directory, expands `~`, and preserves default dated names and collision handling.
+- `~/.config/echobeak/profiles.toml` stores named profiles and the optional active selection. Serialize writers and validate the temporary TOML before replacing the configuration.
+- The pipeline uses `load_whisper_model(profile)` for an active profile and `autoload_whisper_model()` for automatic CUDA/CPU selection. An explicit language overrides the profile. Without a profile, `beam_size` defaults to 5.
 - Keep model initialization, unloading, and CPU fallback in `src/models/model.py`, and GPU detection in `src/models/runtime.py`.
 
 ### File Safety

@@ -2,6 +2,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from configuration.profiles import Profile
+from errors import TranscriptionError
 from models import model as model_manager
 from models import runtime
 
@@ -15,7 +17,7 @@ def cuda_library(monkeypatch: pytest.MonkeyPatch) -> Mock:
     return load_library
 
 
-def test_load_whisper_model_uses_cpu_without_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_autoload_whisper_model_uses_cpu_without_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
     model = Mock()
     create_model = Mock(return_value=model)
     load_library = Mock()
@@ -23,7 +25,7 @@ def test_load_whisper_model_uses_cpu_without_cuda(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(model_manager, "WhisperModel", create_model)
     monkeypatch.setattr(model_manager.ctypes, "CDLL", load_library)
 
-    with model_manager.load_whisper_model() as loaded:
+    with model_manager.autoload_whisper_model() as loaded:
         assert loaded is model
 
     create_model.assert_called_once_with("small", device="cpu", compute_type="int8")
@@ -32,7 +34,7 @@ def test_load_whisper_model_uses_cpu_without_cuda(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.parametrize("compute_type", ["float16", "int8_float16"])
-def test_load_whisper_model_uses_gpu_and_unloads_model(
+def test_autoload_whisper_model_uses_gpu_and_unloads_model(
     monkeypatch: pytest.MonkeyPatch, cuda_library: Mock, compute_type: str,
 ) -> None:
     model = Mock()
@@ -42,7 +44,7 @@ def test_load_whisper_model_uses_gpu_and_unloads_model(
     )
     monkeypatch.setattr(model_manager, "WhisperModel", create_model)
 
-    with model_manager.load_whisper_model() as loaded:
+    with model_manager.autoload_whisper_model() as loaded:
         assert loaded is model
         model.model.unload_model.assert_not_called()
 
@@ -58,7 +60,7 @@ def test_missing_cublas_falls_back_to_cpu(
     create_model = Mock(return_value=Mock())
     monkeypatch.setattr(model_manager, "WhisperModel", create_model)
 
-    with model_manager.load_whisper_model() as loaded:
+    with model_manager.autoload_whisper_model() as loaded:
         assert loaded is create_model.return_value
 
     create_model.assert_called_once_with("small", device="cpu", compute_type="int8")
@@ -83,7 +85,7 @@ def test_gpu_load_failure_falls_back_to_cpu(
     create = Mock(side_effect=create_model)
     monkeypatch.setattr(model_manager, "WhisperModel", create)
 
-    with model_manager.load_whisper_model() as loaded:
+    with model_manager.autoload_whisper_model() as loaded:
         assert loaded is cpu_model
 
     assert create.call_count == 2
@@ -98,7 +100,7 @@ def test_cuda_detection_failure_uses_cpu(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(runtime.ct2, "get_cuda_device_count", detection_error)
     monkeypatch.setattr(model_manager, "WhisperModel", create_model)
 
-    with model_manager.load_whisper_model():
+    with model_manager.autoload_whisper_model():
         pass
 
     create_model.assert_called_once_with("small", device="cpu", compute_type="int8")
@@ -111,7 +113,7 @@ def test_gpu_usage_error_does_not_start_cpu(
     monkeypatch.setattr(model_manager, "WhisperModel", create_model)
 
     with pytest.raises(RuntimeError, match="transcription failed"):
-        with model_manager.load_whisper_model():
+        with model_manager.autoload_whisper_model():
             raise RuntimeError("transcription failed")
 
     create_model.assert_called_once_with("medium", device="cuda", compute_type="float16")
@@ -131,3 +133,53 @@ def test_model_cleanup_failure_is_logged(
 
     model.model.unload_model.assert_called_once_with(to_cpu=False)
     assert "Failed to unload CTranslate2 model: model unload failed" in caplog.text
+
+
+@pytest.mark.parametrize("device,compute_type", [("cpu", "int8"), ("cuda", "float16"), ("cpu", "auto")])
+def test_load_whisper_model_uses_profile_settings(
+    monkeypatch: pytest.MonkeyPatch, cuda_library: Mock, device: str, compute_type: str,
+) -> None:
+    profile = Profile("entrevista", "large-v3", device, compute_type, 7)
+    model = Mock()
+    create_model = Mock(return_value=model)
+    monkeypatch.setattr(model_manager, "WhisperModel", create_model)
+    monkeypatch.setattr(runtime.ct2, "get_supported_compute_types", lambda *args, **kwargs: {"float16", "int8"})
+
+    with model_manager.load_whisper_model(profile) as loaded:
+        assert loaded is model
+        model.model.unload_model.assert_not_called()
+
+    create_model.assert_called_once_with("large-v3", device=device, compute_type=compute_type)
+    model.model.unload_model.assert_called_once_with(to_cpu=False)
+
+
+@pytest.mark.parametrize("device,compute_type,reason", [
+    ("cpu", "float16", "compute_type"),
+    ("cuda", "float16", "no disponible"),
+])
+def test_profile_reports_incompatible_settings_before_loading(
+    monkeypatch: pytest.MonkeyPatch, device: str, compute_type: str, reason: str,
+) -> None:
+    monkeypatch.setattr(model_manager, "get_supported_compute_types", lambda device: {"cpu": ["int8"]})
+    create_model = Mock()
+    monkeypatch.setattr(model_manager, "WhisperModel", create_model)
+
+    with pytest.raises(TranscriptionError, match=f"entrevista.*{reason}"):
+        with model_manager.load_whisper_model(Profile("entrevista", "medium", device, compute_type, 5)):
+            pytest.fail("Unexpected model")
+
+    create_model.assert_not_called()
+
+
+def test_profile_reports_cuda_loading_failure(monkeypatch: pytest.MonkeyPatch, cuda_library: Mock) -> None:
+    profile = Profile("entrevista", "medium", "cuda", "float16", 5)
+    failure = RuntimeError("CUDA library missing")
+    create_model = Mock(side_effect=failure)
+    monkeypatch.setattr(model_manager, "WhisperModel", create_model)
+
+    with pytest.raises(TranscriptionError, match="entrevista.*CUDA library missing") as caught:
+        with model_manager.load_whisper_model(profile):
+            pytest.fail("Unexpected model")
+
+    assert caught.value.__cause__ is failure
+    create_model.assert_called_once_with("medium", device="cuda", compute_type="float16")

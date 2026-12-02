@@ -5,13 +5,16 @@ from unittest.mock import Mock
 import pytest
 
 import main as pipeline
+from configuration import manager, storage
+from configuration.profiles import Profile
 from errors import AudioConversionError, NoiseReductionError, TranscriptionError
 from processor import transcriber
 from utils import paths as output_paths
 
 
 @pytest.fixture(autouse=True)
-def ffmpeg_available(monkeypatch):
+def isolate_environment(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, "CONFIG_FILE", tmp_path / "config" / "profiles.toml")
     monkeypatch.setattr(pipeline.shutil, "which", Mock(return_value="/usr/bin/ffmpeg"))
 
 
@@ -26,7 +29,7 @@ def test_missing_ffmpeg_stops_before_model_loading_and_processing(
     load_model = Mock()
     convert = Mock()
     monkeypatch.setattr(pipeline.shutil, "which", which)
-    monkeypatch.setattr(pipeline, "load_whisper_model", load_model)
+    monkeypatch.setattr(pipeline, "autoload_whisper_model", load_model)
     monkeypatch.setattr(pipeline, "convert_to_wav_16_mono", convert)
 
     with pytest.raises(AudioConversionError, match="ffmpeg not found in PATH"):
@@ -64,12 +67,13 @@ def test_pipeline_accumulates_timestamps_and_preserves_text(tmp_path, make_wav, 
         finally:
             closed.append(True)
 
-    monkeypatch.setattr(pipeline, "load_whisper_model", load_model)
+    monkeypatch.setattr(pipeline, "autoload_whisper_model", load_model)
     output = pipeline.transcribe_file(source, tmp_path / "result.md", language="es")
     assert output.read_text(encoding="utf-8") == (
         "[0.50s -> 1.50s]  primera frase\n[2.50s -> 3.00s]  canción\n"
     )
     assert all(call.kwargs["language"] == "es" for call in model.transcribe.call_args_list)
+    assert all(call.kwargs["beam_size"] == 5 for call in model.transcribe.call_args_list)
     assert closed == [True]
     assert source.is_file()
     assert all(not directory.exists() for directory in temporary_paths)
@@ -115,7 +119,7 @@ def test_pipeline_failures_preserve_cause_and_cleanup(
 
     monkeypatch.setattr(pipeline, "convert_to_wav_16_mono", convert)
     monkeypatch.setattr(transcriber, "reduce_noise", clean)
-    monkeypatch.setattr(pipeline, "load_whisper_model", load_model)
+    monkeypatch.setattr(pipeline, "autoload_whisper_model", load_model)
     saved_audio = tmp_path / "EchoBeak-Transcription"
     monkeypatch.setattr(output_paths, "_ECHOBEAK_DIR", saved_audio)
     expected = NoiseReductionError if stage == "clean" else TranscriptionError
@@ -156,6 +160,51 @@ def test_cli_passes_language_to_pipeline(tmp_path, make_wav, monkeypatch, option
     )
 
 
+@pytest.mark.parametrize(
+    "profile_language,cli_language,expected_language",
+    [("es", [], "es"), ("es", ["--language", "en"], "en"), (None, [], None)],
+)
+def test_cli_loads_the_active_profile_and_uses_its_options(
+    tmp_path, make_wav, monkeypatch, profile_language, cli_language, expected_language,
+):
+    source = make_wav(tmp_path / "source.wav")
+    profile = Profile("entrevista", "medium", "cpu", "int8", 7, profile_language)
+    manager.create_profile(profile.name_profile, profile)
+    manager.set_active_profile(profile.name_profile)
+    model = Mock(supported_languages=["es", "en"])
+    model.transcribe.return_value = (iter([]), None)
+    automatic_loader = Mock()
+
+    @contextmanager
+    def load_model(selected_profile):
+        assert selected_profile == profile
+        yield model
+
+    monkeypatch.setattr(pipeline, "autoload_whisper_model", automatic_loader)
+    monkeypatch.setattr(pipeline, "load_whisper_model", load_model)
+    monkeypatch.setattr(pipeline, "convert_to_wav_16_mono", lambda *args, **kwargs: [source])
+
+    assert pipeline.main([str(source), "result", "-o", str(tmp_path), *cli_language]) == 0
+    automatic_loader.assert_not_called()
+    model.transcribe.assert_called_once_with(str(source), beam_size=7, language=expected_language)
+    assert (tmp_path / "result.md").is_file()
+
+
+def test_cli_reports_invalid_profiles_before_loading_a_model(tmp_path, make_wav, monkeypatch, caplog):
+    source = make_wav(tmp_path / "source.wav")
+    storage.CONFIG_FILE.parent.mkdir()
+    storage.CONFIG_FILE.write_text('active_profile = "missing"\n', encoding="utf-8")
+    automatic_loader = Mock()
+    profile_loader = Mock()
+    monkeypatch.setattr(pipeline, "autoload_whisper_model", automatic_loader)
+    monkeypatch.setattr(pipeline, "load_whisper_model", profile_loader)
+
+    assert pipeline.main([str(source), "result", "-o", str(tmp_path)]) == 1
+    assert "active_profile" in caplog.text
+    automatic_loader.assert_not_called()
+    profile_loader.assert_not_called()
+
+
 @pytest.mark.parametrize("option", ["-o", "--output-dir"])
 @pytest.mark.parametrize("path_kind", ["absolute", "relative"])
 def test_cli_publishes_in_selected_directory(
@@ -180,7 +229,7 @@ def test_cli_publishes_in_selected_directory(
     def load_model():
         yield model
 
-    monkeypatch.setattr(pipeline, "load_whisper_model", load_model)
+    monkeypatch.setattr(pipeline, "autoload_whisper_model", load_model)
     monkeypatch.setattr(pipeline, "convert_to_wav_16_mono", lambda *args, **kwargs: [source])
     for _ in range(2):
         assert pipeline.main([str(source), "meeting", option, argument]) == 0
@@ -200,7 +249,7 @@ def test_cli_rejects_file_as_output_directory_before_loading_model(
     destination = tmp_path / "occupied"
     destination.write_text("existing", encoding="utf-8")
     load_model = Mock()
-    monkeypatch.setattr(pipeline, "load_whisper_model", load_model)
+    monkeypatch.setattr(pipeline, "autoload_whisper_model", load_model)
     output_dir = destination / "nested" if nested else destination
 
     assert pipeline.main([str(source), "meeting", "-o", str(output_dir)]) == 1
@@ -241,7 +290,7 @@ def test_draft_write_failure_closes_model_and_keeps_io_error(tmp_path, make_wav,
 
     monkeypatch.setattr(pipeline, "convert_to_wav_16_mono", lambda *args, **kwargs: [source])
     monkeypatch.setattr(transcriber, "reduce_noise", lambda path, directory: path)
-    monkeypatch.setattr(pipeline, "load_whisper_model", load_model)
+    monkeypatch.setattr(pipeline, "autoload_whisper_model", load_model)
     monkeypatch.setattr(Path, "open", open_file)
     with pytest.raises(OSError) as caught:
         pipeline.transcribe_file(source, tmp_path / "output.md")
@@ -299,7 +348,7 @@ def test_processed_chunks_follow_retention_option(
     monkeypatch.setattr(pipeline, "convert_to_wav_16_mono", convert)
     monkeypatch.setattr(transcriber, "reduce_noise", cleaner)
     monkeypatch.setattr(transcriber, "reduce_noise_stationary", stationary_cleaner)
-    monkeypatch.setattr(pipeline, "load_whisper_model", load_model)
+    monkeypatch.setattr(pipeline, "autoload_whisper_model", load_model)
     saved_audio = tmp_path / "EchoBeak-Transcription"
     monkeypatch.setattr(output_paths, "_ECHOBEAK_DIR", saved_audio)
     pipeline.transcribe_file(
@@ -339,7 +388,7 @@ def test_target_source_stays_in_place_with_audio_retention(
     def load_model():
         yield model
 
-    monkeypatch.setattr(pipeline, "load_whisper_model", load_model)
+    monkeypatch.setattr(pipeline, "autoload_whisper_model", load_model)
     monkeypatch.setattr(transcriber, "reduce_noise", clean)
     pipeline.transcribe_file(
         source, tmp_path / "out.md", noise_reduce=True, keep_wave=keep_wave
@@ -376,7 +425,7 @@ def test_cli_rejects_invalid_noise_mode_before_processing(tmp_path, make_wav, mo
     source = make_wav(tmp_path / "source.wav")
     load_model = Mock()
     convert = Mock()
-    monkeypatch.setattr(pipeline, "load_whisper_model", load_model)
+    monkeypatch.setattr(pipeline, "autoload_whisper_model", load_model)
     monkeypatch.setattr(pipeline, "convert_to_wav_16_mono", convert)
 
     with pytest.raises(SystemExit) as caught:
@@ -405,7 +454,7 @@ def test_invalid_language_stops_before_audio_processing(
 
     convert = Mock()
     cleaner = Mock()
-    monkeypatch.setattr(pipeline, "load_whisper_model", load_model)
+    monkeypatch.setattr(pipeline, "autoload_whisper_model", load_model)
     monkeypatch.setattr(pipeline, "convert_to_wav_16_mono", convert)
     monkeypatch.setattr(transcriber, "reduce_noise", cleaner)
     monkeypatch.setattr(pipeline, "create_name_trans_path", lambda name, **kwargs: output)
@@ -452,7 +501,7 @@ def test_library_language_rejection_is_reported_and_cleaned(
         finally:
             closed.append(True)
 
-    monkeypatch.setattr(pipeline, "load_whisper_model", load_model)
+    monkeypatch.setattr(pipeline, "autoload_whisper_model", load_model)
     monkeypatch.setattr(pipeline, "convert_to_wav_16_mono", convert)
     monkeypatch.setattr(pipeline, "create_name_trans_path", lambda name, **kwargs: output)
     with pytest.raises(pipeline.UnsupportedLanguageError) as caught:

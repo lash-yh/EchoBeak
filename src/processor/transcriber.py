@@ -16,6 +16,7 @@ def transcript_lines(
     model: WhisperModel, chunks: list[AudioChunk], temp_dir: Path, language: str | None,
     *, noise_reduce: bool | Literal["stationary", "non-stationary"] = False,
     keep_wave: bool = False,
+    beam_size: int = 5,
 ) -> Iterator[str]:
     """Yield Markdown segments with global timestamps and clean processed audio."""
     for chunk in chunks:
@@ -27,7 +28,7 @@ def transcript_lines(
             logging.info("Transcribing: %s", chunk.path.name)
             try:
                 segments, _ = model.transcribe(
-                    str(audio_path), beam_size=5, language=language
+                    str(audio_path), beam_size=beam_size, language=language
                 )
                 for segment in segments:
                     start = chunk.offset_seconds + segment.start

@@ -8,10 +8,15 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Literal
 
+from configuration.manager import get_active_profile
 from errors import (
-    AudioConversionError, NoiseReductionError, TranscriptionError, UnsupportedLanguageError,
+    AudioConversionError,
+    InvalidConfigurationError,
+    NoiseReductionError,
+    TranscriptionError,
+    UnsupportedLanguageError,
 )
-from models.model import load_whisper_model
+from models.model import autoload_whisper_model, load_whisper_model
 from processor.chunks import build_audio_chunks
 from processor.converter import convert_to_wav_16_mono
 from processor.transcriber import transcript_lines
@@ -42,9 +47,17 @@ def transcribe_file(
     validate_transcript_name(output_path.name)
     _check_ffmpeg()
 
+    profile = get_active_profile()
+    if language is None and profile is not None:
+        language = profile.language
+    beam_size = profile.beam_size if profile is not None else 5
+
     with ExitStack() as stack:
         try:
-            model = stack.enter_context(load_whisper_model())
+            loader = autoload_whisper_model() if profile is None else load_whisper_model(profile)
+            model = stack.enter_context(loader)
+        except TranscriptionError:
+            raise
         except Exception as error:
             raise TranscriptionError(f"Whisper model failed: {error}") from error
         if language is not None:
@@ -65,7 +78,7 @@ def transcribe_file(
             draft_path = temp_dir / "transcript.md"
             lines = transcript_lines(
                 model, chunks, audio_dir, language,
-                noise_reduce=noise_reduce, keep_wave=keep_wave,
+                noise_reduce=noise_reduce, keep_wave=keep_wave, beam_size=beam_size,
             )
             try:
                 with draft_path.open("w", encoding="utf-8") as output:
@@ -90,7 +103,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--language",
         metavar="CODE",
-        help="Código del idioma del audio (por ejemplo, es o en); por defecto se detecta automáticamente",
+        help="Código del idioma del audio (p. ej., es o en). Tiene prioridad sobre el perfil activo.",
     )
     parser.add_argument(
         "--noise-reduce",
@@ -119,7 +132,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             language=args.language,
             noise_reduce=args.noise_reduce, keep_wave=args.keep_wave,
         )
-    except UnsupportedLanguageError as error:
+    except (InvalidConfigurationError, UnsupportedLanguageError) as error:
         logging.error("%s", error)
         return 1
     except (
