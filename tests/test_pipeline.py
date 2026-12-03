@@ -169,7 +169,7 @@ def test_cli_loads_the_active_profile_and_uses_its_options(
 ):
     source = make_wav(tmp_path / "source.wav")
     profile = Profile("entrevista", "medium", "cpu", "int8", 7, profile_language)
-    manager.create_profile(profile.name_profile, profile)
+    manager.create_profile(profile)
     manager.set_active_profile(profile.name_profile)
     model = Mock(supported_languages=["es", "en"])
     model.transcribe.return_value = (iter([]), None)
@@ -190,19 +190,37 @@ def test_cli_loads_the_active_profile_and_uses_its_options(
     assert (tmp_path / "result.md").is_file()
 
 
-def test_cli_reports_invalid_profiles_before_loading_a_model(tmp_path, make_wav, monkeypatch, caplog):
+@pytest.mark.parametrize(
+    "contents,expected_error",
+    [
+        pytest.param(b'active_profile = "missing"\n', "active_profile", id="missing-active-profile"),
+        pytest.param(b'[profiles.entrevista]\nmodel_size = "sma', "TOML inválido", id="truncated-toml"),
+        pytest.param(b'[profiles."caf\xc3', "TOML inválido", id="truncated-utf8"),
+    ],
+)
+def test_cli_reports_invalid_profiles_before_loading_a_model(
+    tmp_path, make_wav, monkeypatch, caplog, contents, expected_error,
+):
     source = make_wav(tmp_path / "source.wav")
+    original_audio = source.read_bytes()
     storage.CONFIG_FILE.parent.mkdir()
-    storage.CONFIG_FILE.write_text('active_profile = "missing"\n', encoding="utf-8")
+    storage.CONFIG_FILE.write_bytes(contents)
     automatic_loader = Mock()
     profile_loader = Mock()
+    convert = Mock()
     monkeypatch.setattr(pipeline, "autoload_whisper_model", automatic_loader)
     monkeypatch.setattr(pipeline, "load_whisper_model", profile_loader)
+    monkeypatch.setattr(pipeline, "convert_to_wav_16_mono", convert)
 
     assert pipeline.main([str(source), "result", "-o", str(tmp_path)]) == 1
-    assert "active_profile" in caplog.text
+    assert expected_error in caplog.text
+    assert "Traceback" not in caplog.text
     automatic_loader.assert_not_called()
     profile_loader.assert_not_called()
+    convert.assert_not_called()
+    assert storage.CONFIG_FILE.read_bytes() == contents
+    assert source.read_bytes() == original_audio
+    assert not (tmp_path / "result.md").exists()
 
 
 @pytest.mark.parametrize("option", ["-o", "--output-dir"])

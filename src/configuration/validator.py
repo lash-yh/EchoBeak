@@ -1,14 +1,14 @@
-"""Validación estructural de perfiles y consulta de capacidades del equipo."""
+"""Validación estructural de perfiles y archivos TOML."""
 
-import logging
+from pathlib import Path
 import re
 
-import ctranslate2
+import tomlkit
+from tomlkit.exceptions import ParseError
 from tomlkit.toml_document import TOMLDocument
 
 from configuration.profiles import Profile
 from errors import InvalidConfigurationError
-from models.runtime import is_cuda_available
 
 _COMPUTE_TYPES = frozenset({
     "auto", "default", "float32", "float16", "bfloat16", "int16", "int8",
@@ -73,17 +73,11 @@ def validate_document(document: TOMLDocument) -> tuple[dict[str, Profile], str |
     return profiles, active
 
 
-def get_supported_compute_types(device: str) -> dict[str, list[str]]:
-    """Consultar los tipos de cómputo compatibles en CTranslate2."""
-
-    if device == "cuda" and is_cuda_available():
-        logging.info("Cuda available")
-        for index in range(ctranslate2.get_cuda_device_count()):
-            return {
-                "cuda": sorted(ctranslate2.get_supported_compute_types(
-                    device="cuda",
-                    device_index=index
-                )
-                )
-            }
-    return {"cpu": sorted(ctranslate2.get_supported_compute_types("cpu"))}
+def validate_file(path: Path) -> tuple[TOMLDocument, dict[str, Profile], str | None]:
+    """Leer y validar un archivo TOML de perfiles antes de editarlo o publicarlo."""
+    try:
+        document = tomlkit.parse(path.read_bytes().decode("utf-8"))
+    except (UnicodeDecodeError, ParseError) as error:
+        raise InvalidConfigurationError(f"TOML inválido en {path}: {error}") from error
+    profiles, active = validate_document(document)
+    return document, profiles, active
