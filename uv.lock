@@ -233,6 +233,9 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+dev = [
+    { name = "av" },
+]
 gpu = [
     { name = "nvidia-cublas-cu12" },
     { name = "nvidia-cudnn-cu12" },
@@ -251,6 +254,9 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
+dev = [
+    { name = "av", specifier = ">=17.1.0" },
+]
 gpu = [
     { name = "nvidia-cublas-cu12", specifier = ">=12.9.2.10" },
     { name = "nvidia-cudnn-cu12", specifier = ">=9.23.1.3" },
