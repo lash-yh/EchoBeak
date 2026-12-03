@@ -10,9 +10,12 @@ from contextlib import ExitStack, contextmanager
 from faster_whisper import WhisperModel
 
 from configuration.profiles import Profile
-from configuration.validator import get_supported_compute_types, validate_profile
+from configuration.validator import validate_profile
 from errors import TranscriptionError
-from models.runtime import is_cuda_available
+from models.runtime import get_supported_compute_types, is_cuda_available
+
+_CUDA_COMPUTE_TYPES = ("int8_float16", "float16", "float32")
+
 
 
 @contextmanager
@@ -38,26 +41,35 @@ def whisper_model(
 
 @contextmanager
 def autoload_whisper_model() -> Iterator[WhisperModel]:
-    """Prefer medium CUDA/FP16, using small CPU/INT8 if loading is unavailable."""
+    """Prefer medium on CUDA with a supported compute type and fall back to small on CPU."""
     if is_cuda_available():
         with ExitStack() as stack:
             try:
-                compute_type_available = "float16"
-                cublas = ctypes.CDLL("libcublas.so.12", mode=ctypes.RTLD_GLOBAL)
-                logging.info("Cuda is available: loading model in DGPU with FP16")
-                if "int8_float16" in frozenset(get_supported_compute_types("cuda").get("cuda", ())):
-                    compute_type_available = "int8_float16"
+                supported_cuda = get_supported_compute_types("cuda").get("cuda", ())
+                cuda_compute_type = next(
+                    (kind for kind in _CUDA_COMPUTE_TYPES if kind in supported_cuda),
+                    None,
+                )
+                if cuda_compute_type is None:
+                    raise RuntimeError("No preferred CUDA compute type reported")
+
+                if sys.platform == "linux":
+                    cublas = ctypes.CDLL("libcublas.so.12", mode=ctypes.RTLD_GLOBAL)
+
+                logging.info("Loading model on CUDA with %s", cuda_compute_type)
                 model = stack.enter_context(
-                    whisper_model("medium", "cuda", compute_type=compute_type_available)
+                    whisper_model("medium", "cuda", compute_type=cuda_compute_type)
                 )
             except (RuntimeError, OSError, ValueError) as error:
-                logging.warning("Failed to load model in DGPU with FP16: %s", error)
+                logging.warning("CUDA model unavailable, falling back to CPU: %s", error)
             else:
                 yield model
                 return
 
-    logging.info("Loading model in CPU with INT8")
-    with whisper_model("small", "cpu", compute_type="int8") as model:
+    supported_cpu = frozenset(get_supported_compute_types("cpu").get("cpu", ()))
+    cpu_compute_type = "int8" if "int8" in supported_cpu else "default"
+    logging.info("Loading model in CPU with %s", cpu_compute_type)
+    with whisper_model("small", "cpu", compute_type=cpu_compute_type) as model:
         yield model
 
 
@@ -67,7 +79,9 @@ def load_whisper_model(profile: Profile) -> Iterator[WhisperModel]:
     validate_profile(profile)
     with ExitStack() as stack:
         try:
-            supported_types = get_supported_compute_types(profile.device).get(profile.device)
+            supported_types = frozenset(
+                get_supported_compute_types(profile.device).get(profile.device, ())
+            )
             if not supported_types:
                 raise RuntimeError(f"Dispositivo {profile.device!r} no disponible")
             if (
@@ -76,7 +90,7 @@ def load_whisper_model(profile: Profile) -> Iterator[WhisperModel]:
             ):
                 raise ValueError(
                     f"compute_type {profile.compute_type!r} incompatible con {profile.device}. "
-                    f"Tipos admitidos: {', '.join(supported_types)}"
+                    f"Tipos admitidos: {', '.join(sorted(supported_types))}"
                 )
             if profile.device == "cuda" and sys.platform == "linux":
                 cublas = ctypes.CDLL("libcublas.so.12", mode=ctypes.RTLD_GLOBAL)

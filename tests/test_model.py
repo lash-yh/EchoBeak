@@ -12,7 +12,11 @@ from models import runtime
 def cuda_library(monkeypatch: pytest.MonkeyPatch) -> Mock:
     load_library = Mock()
     monkeypatch.setattr(runtime.ct2, "get_cuda_device_count", lambda: 1)
-    monkeypatch.setattr(runtime.ct2, "get_supported_compute_types", Mock(return_value={"float16"}))
+    monkeypatch.setattr(
+        runtime.ct2,
+        "get_supported_compute_types",
+        Mock(side_effect=lambda device, device_index=0: {"float16"} if device == "cuda" else {"int8"}),
+    )
     monkeypatch.setattr(model_manager.ctypes, "CDLL", load_library)
     return load_library
 
@@ -33,14 +37,21 @@ def test_autoload_whisper_model_uses_cpu_without_cuda(monkeypatch: pytest.Monkey
     model.model.unload_model.assert_called_once_with(to_cpu=False)
 
 
-@pytest.mark.parametrize("compute_type", ["float16", "int8_float16"])
+@pytest.mark.parametrize(
+    "supported,compute_type",
+    [
+        ({"float32"}, "float32"),
+        ({"float32", "float16"}, "float16"),
+        ({"float32", "float16", "int8_float16"}, "int8_float16"),
+    ],
+)
 def test_autoload_whisper_model_uses_gpu_and_unloads_model(
-    monkeypatch: pytest.MonkeyPatch, cuda_library: Mock, compute_type: str,
+    monkeypatch: pytest.MonkeyPatch, cuda_library: Mock, supported: set[str], compute_type: str,
 ) -> None:
     model = Mock()
     create_model = Mock(return_value=model)
     monkeypatch.setattr(
-        runtime.ct2, "get_supported_compute_types", Mock(return_value={"float16", compute_type})
+        runtime.ct2, "get_supported_compute_types", Mock(return_value=supported)
     )
     monkeypatch.setattr(model_manager, "WhisperModel", create_model)
 
@@ -90,6 +101,40 @@ def test_gpu_load_failure_falls_back_to_cpu(
 
     assert create.call_count == 2
     cuda_library.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "cuda_result",
+    [
+        pytest.param(RuntimeError("CUDA capability query failed"), id="query-failure"),
+        pytest.param(set(), id="empty"),
+        pytest.param({"bfloat16"}, id="no-preferred-type"),
+    ],
+)
+def test_autoload_skips_cuda_without_a_preferred_compute_type(
+    monkeypatch: pytest.MonkeyPatch, cuda_library: Mock, caplog: pytest.LogCaptureFixture,
+    cuda_result: set[str] | RuntimeError,
+) -> None:
+    cpu_model = Mock()
+
+    def query_compute_types(device: str, device_index: int = 0) -> set[str]:
+        if device == "cpu":
+            return {"float32"}
+        if isinstance(cuda_result, RuntimeError):
+            raise cuda_result
+        return cuda_result
+
+    create = Mock(return_value=cpu_model)
+    monkeypatch.setattr(runtime.ct2, "get_supported_compute_types", query_compute_types)
+    monkeypatch.setattr(model_manager, "WhisperModel", create)
+
+    with model_manager.autoload_whisper_model() as loaded:
+        assert loaded is cpu_model
+
+    create.assert_called_once_with("small", device="cpu", compute_type="default")
+    cuda_library.assert_not_called()
+    cpu_model.model.unload_model.assert_called_once_with(to_cpu=False)
+    assert "No preferred CUDA compute type reported" in caplog.text
 
 
 def test_cuda_detection_failure_uses_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -183,3 +228,30 @@ def test_profile_reports_cuda_loading_failure(monkeypatch: pytest.MonkeyPatch, c
 
     assert caught.value.__cause__ is failure
     create_model.assert_called_once_with("medium", device="cuda", compute_type="float16")
+
+
+def test_load_whisper_model_cpu_profile_works_without_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
+    profile = Profile("entrevista", "small", "cpu", "int8", 5)
+    model = Mock()
+    create_model = Mock(return_value=model)
+    monkeypatch.setattr(runtime.ct2, "get_cuda_device_count", lambda: 0)
+    monkeypatch.setattr(runtime.ct2, "get_supported_compute_types", lambda device: {"int8", "float32"})
+    monkeypatch.setattr(model_manager, "WhisperModel", create_model)
+
+    with model_manager.load_whisper_model(profile) as loaded:
+        assert loaded is model
+
+    create_model.assert_called_once_with("small", device="cpu", compute_type="int8")
+
+
+def test_autoload_whisper_model_cpu_uses_default_without_int8(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = Mock()
+    create_model = Mock(return_value=model)
+    monkeypatch.setattr(runtime.ct2, "get_cuda_device_count", lambda: 0)
+    monkeypatch.setattr(runtime.ct2, "get_supported_compute_types", lambda device: {"float32"})
+    monkeypatch.setattr(model_manager, "WhisperModel", create_model)
+
+    with model_manager.autoload_whisper_model() as loaded:
+        assert loaded is model
+
+    create_model.assert_called_once_with("small", device="cpu", compute_type="default")

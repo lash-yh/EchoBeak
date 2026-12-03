@@ -1,4 +1,4 @@
-"""CUDA detection and memory cleanup for the transcription runtime."""
+"""CUDA detection and CTranslate2 compute-type queries for the transcription runtime."""
 
 import logging
 
@@ -14,13 +14,17 @@ def is_cuda_available() -> bool:
         return False
 
 
-#def cleanup_cuda_memory() -> None:
-#    """Attempt to release CUDA caches without interrupting pipeline cleanup."""
-#    if not torch.cuda.is_available():
-#        return
-#    try:
-#        torch.cuda.empty_cache()
-#        torch.cuda.ipc_collect()
-#        logging.info("CUDA memory cleanup")
-#    except RuntimeError as error:
-#        logging.error("Failed to clean CUDA memory: %s", error)
+def get_supported_compute_types(device: str, index: int = 0) -> dict[str, list[str]]:
+    """Return CTranslate2 compute types supported by the requested device."""
+    if device == "cuda":
+        if not is_cuda_available():
+            return {}
+        try:
+            supported = ct2.get_supported_compute_types(device="cuda", device_index=index)
+        except Exception as error:
+            logging.warning("CUDA compute type query failed: %s", error)
+            return {}
+        return {"cuda": sorted(supported)}
+    if device == "cpu":
+        return {"cpu": sorted(ct2.get_supported_compute_types("cpu"))}
+    raise ValueError(f"Dispositivo no soportado: {device!r}")
