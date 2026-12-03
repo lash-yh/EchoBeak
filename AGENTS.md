@@ -2,9 +2,9 @@
 
 ## Project Overview
 
-EchoBeak is a Python 3.13 local audio transcription application managed with `uv`.
+EchoBeak is a CLI for local audio and video transcription managed with `uv` on Python 3.13 or later.
 
-The pipeline converts audio to WAV, reduces noise, transcribes it using `faster-whisper`, generates Markdown transcripts, and cleans up temporary files.
+The pipeline converts audio to WAV, optionally reduces noise, transcribes it using `faster-whisper`, generates Markdown transcripts, and cleans up temporary files.
 
 Work from the repository root containing `pyproject.toml` and `uv.lock`.
 
@@ -17,8 +17,9 @@ Work from the repository root containing `pyproject.toml` and `uv.lock`.
 - `src/processor/chunks.py`: Audio chunks and cumulative timestamp offsets.
 - `src/processor/cleaner.py`: Non-stationary (`reduce_noise`) and stationary (`reduce_noise_stationary`) noise reduction using `soundfile` and `noisereduce`.
 - `src/processor/transcriber.py`: Chunk transcription and processed audio cleanup.
-- `src/configuration/`: Python API for named profiles, profile validation, and atomic TOML storage.
-- `src/models/model.py` and `runtime.py`: Model lifetime, GPU detection, and CPU fallback.
+- `src/configuration/`: Public Python profile API, validation, and atomic TOML storage.
+- `src/models/model.py`: Model loading, unloading, and automatic CPU fallback.
+- `src/models/runtime.py`: CUDA detection and CTranslate2 compute type queries.
 - `tests/`: Pytest coverage with mocked model loading.
 
 Inspect the actual source before assuming function signatures or module responsibilities.
@@ -32,7 +33,7 @@ uv sync
 uv run src/main.py /path/to/audio.wav transcript-name
 ```
 
-`ffmpeg` must be available on `PATH`.
+The converter requires the `ffmpeg` executable on `PATH` and the system `libmagic` library for MIME detection.
 
 For CUDA/cuDNN execution, verify the required NVIDIA libraries and their compatibility with CTranslate2. Do not assume GPU detection guarantees successful model initialization.
 
@@ -58,9 +59,9 @@ Preserve CPU fallback behavior.
 - `--noise-reduce [stationary|non-stationary]` selects the reduction mode; without a value it uses non-stationary reduction, and omission disables reduction. `transcribe_file()` and `transcript_lines()` accept the same strings via `noise_reduce`, retaining `True` for non-stationary and `False` for disabled.
 - Default transcript directory: `~/EchoBeak-Transcription`. The CLI accepts `-o DIR` / `--output-dir DIR` for Markdown output; retained WAVs still use the default directory.
 - `create_name_trans_path(name=None, *, output_dir=None)` creates the directory, expands `~`, and preserves default dated names and collision handling.
-- `~/.config/echobeak/profiles.toml` stores named profiles and the optional active selection. Serialize writers and validate the temporary TOML before replacing the configuration.
+- `~/.config/echobeak/profiles.toml` stores named profiles and the optional active selection. Use `create_profile(profile)` to create a profile. All public profile operations accept `path=` for an alternate TOML file. Serialize writers and verify that the temporary TOML has the intended profiles and active selection before replacing the configuration.
 - The pipeline uses `load_whisper_model(profile)` for an active profile and `autoload_whisper_model()` for automatic CUDA/CPU selection. An explicit language overrides the profile. Without a profile, `beam_size` defaults to 5.
-- Keep model initialization, unloading, and CPU fallback in `src/models/model.py`, and GPU detection in `src/models/runtime.py`.
+- Keep model initialization, unloading, and CPU fallback in `src/models/model.py`. Keep CUDA detection and compute type queries in `src/models/runtime.py`.
 
 ### File Safety
 
@@ -69,10 +70,6 @@ Preserve CPU fallback behavior.
 - Only clean up files owned by the application.
 - Never assume that a path returned by a conversion helper is temporary.
 - Do not overwrite existing transcripts without explicit authorization.
-
-## Known Issues
-
-Input is provided through the CLI; there is no file picker. Do not assume a real model transcription works end-to-end until verified.
 
 ## Testing and Validation
 
@@ -104,7 +101,7 @@ After changes:
 3. Inspect the final diff.
 4. Report failed or skipped validation honestly.
 
-Syntax compilation does not establish end-to-end correctness.
+Verify a real transcription separately before reporting end-to-end correctness.
 
 ## Agent Workflow
 
@@ -147,7 +144,7 @@ When updating:
 - Avoid duplicating `README.md` or implementation details.
 - Do not update this file for trivial changes.
 
-Review `README.md` and `CLAUDE.md` when changes affect their documented behavior.
+Review `README.md` when documented behavior changes. Review `CLAUDE.md` as well when present.
 
 ## Git Conventions
 

@@ -6,6 +6,8 @@ Transcribe one audio or video file locally with [faster-whisper](https://github.
 
 ```
 input path + transcript name
+  → validate the paths and check for ffmpeg
+  → read the active profile, load the model, and validate the selected language
   → MIME check
   → ffmpeg (WAV 16 kHz mono s16), or the file itself when it already matches
   → twenty-minute split when the audio is longer than 1200 seconds
@@ -14,21 +16,21 @@ input path + transcript name
   → <output-dir>/<name>.md (default: ~/EchoBeak-Transcription)
 ```
 
-1. **Input** — the command takes one audio or video path and a transcript file name. Before loading the model or processing the file, it checks that `ffmpeg` is available on `PATH` and stops with an installation message if it is missing.
-2. **Conversion** — `python-magic` requires an `audio/*` or `video/*` MIME type. A WAV that is already 16 kHz, mono, and 16-bit skips conversion. Every other accepted file is converted with `ffmpeg` (`-vn -ac 1 -ar 16000 -sample_fmt s16`).
-3. **Splitting** — audio longer than twenty minutes is cut into consecutive twenty-minute WAV parts. Timestamps in the transcript stay continuous across parts.
-4. **Noise reduction** — disabled by default. Use `--noise-reduce stationary` or `--noise-reduce non-stationary` to choose the mode for every part. `--noise-reduce` without a value uses non-stationary reduction. The result is written to a temporary WAV.
-5. **Transcription** — Whisper uses the active profile's beam size and language. The automatic mode uses beam size 5 and detects the language. Use `--language es` or pass `language="es"` to `transcribe_file()` to specify the language for every chunk. The model is loaded before conversion to validate the language against `model.supported_languages`. Unsupported codes stop the run with status 1 and a message listing the supported codes, before conversion or noise reduction. Language rejections from the library are also reported without a traceback.
-6. **Publish** — segments are written to a temporary draft and copied to the selected output directory (default: `~/EchoBeak-Transcription`) only after the whole file succeeds. Each segment is one line: `[start -> end] text`.
+1. **Input** — the command takes one audio or video path and a transcript file name. It checks the source and destination and requires `ffmpeg` on `PATH` before loading the model.
+2. **Model setup** — EchoBeak reads the active profile and loads its model, or selects a model automatically with beam size 5 when no profile is active. Use `--language CODE` or pass `language=` to `transcribe_file()` to override the profile language. Whisper detects the language when none is specified. An invalid profile file or a language absent from the loaded model's supported list stops the run with status 1 before conversion. The language error lists the supported codes.
+3. **Conversion** — `python-magic` requires an `audio/*` or `video/*` MIME type. A PCM WAV that is already 16 kHz, mono, and 16-bit skips conversion. Other accepted files are converted with `ffmpeg` (`-vn -ac 1 -ar 16000 -sample_fmt s16`).
+4. **Splitting** — audio longer than twenty minutes is cut into consecutive WAV parts, with a shorter final part when needed. Timestamps use cumulative offsets across parts.
+5. **Noise reduction** — disabled by default. Use `--noise-reduce stationary` or `--noise-reduce non-stationary` to write a cleaned WAV for each part. `--noise-reduce` without a value uses non-stationary reduction.
+6. **Transcription and publication** — Whisper segments are written to a temporary Markdown draft, one `[start -> end] text` line per segment. EchoBeak copies the draft to the selected output directory only after transcription succeeds.
 
-By default, each processed temporary WAV is deleted with `Path.unlink()`, and remaining temporary files are removed when the run ends. With `--keep-wave`, generated WAVs (conversion, split parts, and optional noise reduction) are saved in `~/EchoBeak-Transcription` with unique names and kept even if transcription fails. Incomplete files from failed conversion or noise reduction are still removed. The temporary Markdown draft is always removed. The source file stays in place.
+By default, EchoBeak deletes generated WAVs and the Markdown draft when the run ends. With `--keep-wave`, it saves generated WAVs from conversion, splitting, and noise reduction in `~/EchoBeak-Transcription` with unique names. Completed WAVs are kept even if transcription fails. EchoBeak cleans up incomplete conversion or noise-reduction output and preserves the source file.
 
 ## Requirements
 
 - Python 3.13+
 - [uv](https://docs.astral.sh/uv/)
-- `ffmpeg` on `PATH`
-- the system `libmagic` library used by `python-magic`
+- The `ffmpeg` executable on `PATH` for conversion and splitting
+- The system `libmagic` library used by `python-magic`
 
 ## Setup
 
@@ -37,18 +39,17 @@ uv sync
 ```
 
 For CUDA on Linux, install the `gpu` dependency group and export the cuBLAS and
-cuDNN library paths from the repository root. Run the export in the same shell
-before `uv run` so the Linux loader can find the libraries in `.venv`.
+cuDNN library paths from the repository root. The paths below use the project's
+Python 3.13 environment. Run the export in the same shell before `uv run`.
 
 ```bash
 uv sync --group gpu
 export LD_LIBRARY_PATH="$PWD/.venv/lib/python3.13/site-packages/nvidia/cublas/lib:$PWD/.venv/lib/python3.13/site-packages/nvidia/cudnn/lib:$LD_LIBRARY_PATH"
 ```
 
-When a CUDA device is detected, `autoload_whisper_model()` tries to load
-`libcublas.so.12`. If the Linux loader cannot find the library, the automatic
-loader logs a warning and loads the `small` model with `device="cpu"` and
-`compute_type="int8"`.
+On Linux, `autoload_whisper_model()` tries to load `libcublas.so.12` after
+selecting a supported CUDA compute type. If loading the library fails, EchoBeak
+logs a warning and switches to the CPU model.
 
 See [A J Greengrove's write-up on the Linux CUDA loading failure](https://ajgreengrove.com/posts/faster_whisper_cut_oci_container_buildtime_nonbreaking/).
 
@@ -111,25 +112,27 @@ Arguments:
 | `--keep-wave` | Keep generated WAV files in `~/EchoBeak-Transcription` (deleted by default). Can be combined with `--noise-reduce`. |
 | `--noise-reduce [MODE]` | Choose `stationary` or `non-stationary`. Without a value, use `non-stationary`; omitted, disable reduction. |
 | `--language CODE` | Audio language code, such as `es` (Spanish) or `en` (English). An explicit code takes priority over the active profile's language. If neither specifies a language, the model detects it. |
-| `name` | Transcript file name. It must be a single file name: empty names, `.`, `..`, and names containing `/` or `\` are rejected. `meeting` and `meeting.md` are both saved as `meeting.md` |
+| `name` | Use a single transcript filename. After stripping an optional `.md` suffix, the CLI rejects empty names, `.`, `..`, and names containing `/` or `\`. `meeting` and `meeting.md` both produce `meeting.md`. |
 
 The transcript is saved as `<output-dir>/meeting.md`, using `~/EchoBeak-Transcription` when no directory is specified. The directory is created when needed. When that name is already taken, the new file is `meeting-(1).md`, then `meeting-(2).md`, and so on. A destination that is a file or cannot be created stops the run before loading the model.
 
-Logs go to stderr. The Markdown file holds the transcript:
+**Example logs on stderr**
 
 ```
-2026-10-20 10:00:00,000 [INFO] Loading model in CPU with INT8
+2026-10-20 10:00:00,000 [INFO] Loading model in CPU with int8
 2026-10-20 10:00:01,000 [INFO] Model loaded successfully: small (cpu, int8)
 2026-10-20 10:00:01,100 [INFO] Transcribing: temp-3f2a1b9c-4d5e-6789-abcd-ef0123456789.wav
 2026-10-20 10:00:12,000 [INFO] Transcription saved to /home/user/EchoBeak-Transcription/meeting.md
 ```
+
+**Example Markdown transcript**
 
 ```
 [0.00s -> 3.20s] Hola, esto es una prueba de transcripción.
 [3.20s -> 6.50s] El sistema funciona correctamente.
 ```
 
-A failed conversion, noise-reduction, or transcription run logs the exception and exits with status 1. A previous transcript at the destination is left as it was.
+Conversion, noise-reduction, transcription, and configuration failures exit with status 1. The CLI logs configuration and language errors as messages. Existing transcripts are preserved.
 
 Run the command once per file to transcribe several recordings.
 
@@ -138,14 +141,13 @@ Run the command once per file to transcribe several recordings.
 ```
 EchoBeak/
 ├── src/
-│   ├── cli/                    # empty
-│   ├── configuration/          # Profile API, validation, and TOML storage
+│   ├── configuration/          # Public profile API, validation, and TOML storage
 │   ├── errors.py               # Configuration and audio-processing errors
 │   ├── main.py                 # CLI and pipeline
 │   ├── models/
 │   │   ├── __init__.py
 │   │   ├── model.py            # Model lifetime, model selection, GPU loading fallback
-│   │   └── runtime.py          # CUDA device detection
+│   │   └── runtime.py          # CUDA detection and supported compute types
 │   ├── processor/
 │   │   ├── chunks.py           # Audio chunks and cumulative timestamp offsets
 │   │   ├── cleaner.py          # Stationary and non-stationary noise reduction
@@ -165,6 +167,7 @@ EchoBeak/
 │   ├── test_runtime.py
 │   ├── test_transcriber.py
 │   └── test_transcripts.py
+├── AGENTS.md
 ├── pyproject.toml
 ├── uv.lock
 ├── LICENSE
@@ -175,31 +178,38 @@ EchoBeak/
 
 Without an active profile, `autoload_whisper_model()` in `src/models/model.py` chooses the model at runtime.
 
-- When CTranslate2 reports a CUDA device, it tries to load `medium` on `cuda` with
-  `int8_float16` if supported, or with `float16` otherwise.
-- When that load fails, when no CUDA device is present, or when the device check itself fails, it loads `small` on `cpu` with `int8`.
+- When CTranslate2 reports a CUDA device, EchoBeak loads `medium` with the first
+  supported type in this order: `int8_float16`, `float16`, `float32`.
+- If CUDA detection, the compute type query, or model loading fails, or if CUDA
+  offers none of those types, EchoBeak loads `small` on CPU with `int8` when
+  supported and `default` otherwise.
 
 With an active profile, `load_whisper_model(profile)` uses the selected model, device, and compute type. A device compatibility or model loading failure reports which profile failed and stops transcription.
+
+Loading a model by name may download its files on first use. A profile's `model_size` can also point to a local model directory.
 
 An error while transcribing stops the run. CTranslate2 unloads the model when the
 run finishes or exits on an error.
 
 ## Transcription profiles
 
-EchoBeak stores profiles in `~/.config/echobeak/profiles.toml`. The Python API in `configuration.manager` creates the file on the first successful write. Each write validates a temporary copy before replacing the file. Profiles contain a model name or path, a device (`cpu` or `cuda`), a CTranslate2 compute type, a positive beam size, and an optional language code. Omit `language` in TOML or use `None` in Python for language detection.
+The CLI reads profiles from `~/.config/echobeak/profiles.toml`. The `configuration` Python API creates the file on the first successful write. Each write validates a temporary copy and checks that its profiles and active selection match the intended configuration before replacing the file. Profiles contain a model name or path, a device (`cpu` or `cuda`), a CTranslate2 compute type, a positive beam size, and an optional language code. Omit `language` in TOML or use `None` in Python for language detection.
 
 To create and activate a profile, start Python with `PYTHONPATH=src uv run python` from the repository root and run the following code.
 
 ```python
-from configuration.manager import create_profile, set_active_profile
-from configuration.profiles import Profile
+from configuration import Profile, create_profile, set_active_profile
 
 profile = Profile("interview", "small", "cpu", "int8", beam_size=7, language="es")
-create_profile(profile.name_profile, profile)
+create_profile(profile)
 set_active_profile(profile.name_profile)
 ```
 
-Use `get_profile(name)` to read a profile, `list_profiles()` to list names, and `get_active_profile()` to read the current selection. Use `update_profile(name, beam_size=9)` to change individual values and `delete_profile(name)` to remove a profile. Deleting the active profile clears the selection, so the next transcription uses automatic model selection. The API reports duplicate names with `ProfileAlreadyExistsError`, missing profiles with `ProfileNotFoundError`, and invalid settings with `InvalidConfigurationError`.
+- Use `list_profiles()` to list names, `get_profile(name)` to read a profile, and `get_active_profile()` to read the current selection.
+- Use `update_profile(name, beam_size=9)` to change a profile and `delete_profile(name)` to remove one. Deleting the active profile clears the selection. Use `clear_active_profile()` to switch back to automatic selection while keeping the profile.
+- All profile operations accept `path=Path(...)` to read or write a separate TOML file from Python.
+
+The API reports duplicate names with `ProfileAlreadyExistsError`, missing profiles with `ProfileNotFoundError`, and invalid settings with `InvalidConfigurationError`.
 
 ## Tests
 
@@ -217,7 +227,8 @@ The automated suite mocks model loading and does not require a GPU or downloaded
 | Package | Purpose |
 |---|---|
 | `faster-whisper` | CTranslate2-based Whisper inference |
-| `ctranslate2` | CUDA device detection and model unloading |
+| `ctranslate2` | CUDA detection, compute type queries, and model unloading |
+| `av` | PyAV, a dependency of `faster-whisper` also listed in EchoBeak's `dev` group |
 | `filelock` | Serialization of profile writes across processes |
 | `noisereduce` | Stationary and non-stationary noise reduction |
 | `soundfile` | WAV read/write for noise reduction |
